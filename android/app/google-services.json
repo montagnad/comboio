@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "767300691063",
+    "firebase_url": "https://comboio-viagem-default-rtdb.firebaseio.com",
+    "project_id": "comboio-viagem",
+    "storage_bucket": "comboio-viagem.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:767300691063:android:27d7d2fc75bd2e73f09272",
+        "android_client_info": {
+          "package_name": "com.comboio.comboio"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDdwjniaWdSLonJz3akhPBaVRarnCMvqE0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
