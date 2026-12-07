@@ -47,3 +47,7 @@ app.*.map.json
 # Chave pessoal da CARTO (use --dart-define=CARTO_KEY=...)
 config/dart_defines.json
 mockup/preview.html
+
+# Config do Firebase gerada localmente (contém API key; gere com `flutterfire configure`)
+lib/firebase_options.dart
+android/app/google-services.json
