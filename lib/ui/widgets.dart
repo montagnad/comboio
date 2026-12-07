@@ -1,0 +1,146 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+
+// Gere uma chave gratuita em https://carto.com/basemaps/ e rode o build com
+// --dart-define=CARTO_KEY=sua_chave. Sem chave, cai para o OpenStreetMap.
+const _cartoKey = String.fromEnvironment('CARTO_KEY');
+
+/// [labels] falso usa os tiles do CARTO sem texto — usado no modo primeira
+/// pessoa, porque tiles raster giram os rótulos junto com o mapa.
+TileLayer buildTileLayer({bool labels = true, bool dark = false}) {
+  if (_cartoKey.isEmpty) {
+    return TileLayer(
+      urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      userAgentPackageName: 'com.comboio.comboio',
+      maxZoom: 19,
+    );
+  }
+  final style = dark
+      ? (labels ? 'dark_all' : 'dark_nolabels')
+      : (labels ? 'voyager' : 'voyager_nolabels');
+  return TileLayer(
+    urlTemplate:
+        'https://basemaps.cartocdn.com/rastertiles/$style/{z}/{x}/{y}@2x.png?key=$_cartoKey',
+    userAgentPackageName: 'com.comboio.comboio',
+    maxZoom: 20,
+  );
+}
+
+class StatusPill extends StatelessWidget {
+  const StatusPill({
+    super.key,
+    required this.label,
+    required this.color,
+    this.icon,
+  });
+
+  final String label;
+  final Color color;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: const [
+          BoxShadow(color: Colors.black26, blurRadius: 4, offset: Offset(0, 1)),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 14, color: Colors.white),
+            const SizedBox(width: 5),
+          ],
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ColorPicker extends StatelessWidget {
+  const ColorPicker({
+    super.key,
+    required this.colors,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final List<int> colors;
+  final int selected;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      children: colors.map((value) {
+        final color = Color(value);
+        final active = value == selected;
+        return Semantics(
+          selected: active,
+          child: GestureDetector(
+            onTap: () => onSelected(value),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: 48,
+              height: 42,
+              decoration: BoxDecoration(
+                color: active
+                    ? color.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: active ? color : Colors.transparent,
+                  width: 2,
+                ),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Icon(Icons.directions_car, color: color, size: 32),
+                  if (active)
+                    Positioned(
+                      right: 1,
+                      top: 1,
+                      child: CircleAvatar(
+                        radius: 8,
+                        backgroundColor: color,
+                        child: const Icon(
+                          Icons.check,
+                          color: Colors.white,
+                          size: 11,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+}
+
+const memberColors = <int>[
+  0xFF2962FF, // azul
+  0xFF00A86B, // verde
+  0xFFE65100, // laranja
+  0xFFC2185B, // rosa
+  0xFF7B1FA2, // roxo
+  0xFF00838F, // ciano
+];
