@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
@@ -102,6 +103,90 @@ class RouteInfo {
         : '$minutes min';
     return '${km.toStringAsFixed(0)} km • $time';
   }
+}
+
+/// Distância máxima (em metros) da rota que o lugar conta como "na rota".
+const double kOnRouteThresholdMeters = 300;
+
+/// Ponto mais próximo de [target] sobre a polilinha [points]: distância em
+/// metros até a rota, o ponto projetado e quantos metros da rota já foram
+/// percorridos até ali.
+({
+  double distanceMeters,
+  LatLng nearestPoint,
+  double alongMeters,
+  double totalMeters,
+})
+nearestOnRoute(List<LatLng> points, LatLng target) {
+  if (points.isEmpty) {
+    return (
+      distanceMeters: double.infinity,
+      nearestPoint: target,
+      alongMeters: 0,
+      totalMeters: 0,
+    );
+  }
+  if (points.length == 1) {
+    return (
+      distanceMeters: const Distance().as(
+        LengthUnit.Meter,
+        points.first,
+        target,
+      ),
+      nearestPoint: points.first,
+      alongMeters: 0,
+      totalMeters: 0,
+    );
+  }
+
+  // Projeção local em metros (equirretangular em volta do alvo): precisa
+  // para o cálculo ponto-segmento; a distância final usa o haversine.
+  final lat0 = target.latitude * math.pi / 180;
+  final metersPerDegreeLat = 111320.0;
+  final metersPerDegreeLng = 111320.0 * math.cos(lat0);
+  double xOf(LatLng p) => (p.longitude - target.longitude) * metersPerDegreeLng;
+  double yOf(LatLng p) => (p.latitude - target.latitude) * metersPerDegreeLat;
+
+  var bestDistance = double.infinity;
+  var bestPoint = points.first;
+  var bestAlong = 0.0;
+  var along = 0.0;
+  for (var i = 0; i < points.length - 1; i++) {
+    final a = points[i];
+    final b = points[i + 1];
+    final ax = xOf(a);
+    final ay = yOf(a);
+    final bx = xOf(b);
+    final by = yOf(b);
+    final dx = bx - ax;
+    final dy = by - ay;
+    final lengthSquared = dx * dx + dy * dy;
+    var t = 0.0;
+    if (lengthSquared > 0) {
+      t = -(ax * dx + ay * dy) / lengthSquared;
+      t = t.clamp(0.0, 1.0);
+    }
+    final px = ax + dx * t;
+    final py = ay + dy * t;
+    final segmentMeters = math.sqrt(lengthSquared);
+    final segmentDistance = math.sqrt(px * px + py * py);
+    if (segmentDistance < bestDistance) {
+      bestDistance = segmentDistance;
+      bestPoint = LatLng(
+        a.latitude + (b.latitude - a.latitude) * t,
+        a.longitude + (b.longitude - a.longitude) * t,
+      );
+      bestAlong = along + segmentMeters * t;
+    }
+    along += segmentMeters;
+  }
+
+  return (
+    distanceMeters: bestDistance,
+    nearestPoint: bestPoint,
+    alongMeters: bestAlong,
+    totalMeters: along,
+  );
 }
 
 /// Rota rodoviária pelo OSRM (dados OpenStreetMap, sem chave de API).

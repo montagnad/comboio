@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../models.dart';
 import '../services/place_search.dart';
+import '../services/route_service.dart';
 
 /// Campo de texto com busca de lugares (Photon + Nominatim) e debounce.
 /// Ao selecionar um resultado, devolve o ponto no mapa e o tipo sugerido.
@@ -16,6 +17,7 @@ class PlaceSearchField extends StatefulWidget {
     this.initialValue,
     this.controller,
     this.near,
+    this.routePoints,
     required this.onSelected,
   });
 
@@ -26,6 +28,10 @@ class PlaceSearchField extends StatefulWidget {
 
   /// Posição usada para priorizar resultados próximos.
   final LatLng? near;
+
+  /// Geometria da rota atual: cada resultado ganha o selo "na rota" ou a
+  /// distância até a pista mais próxima.
+  final List<LatLng>? routePoints;
   final ValueChanged<PlaceResult> onSelected;
 
   @override
@@ -163,6 +169,7 @@ class _PlaceSearchFieldState extends State<PlaceSearchField> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
+                  trailing: _routeBadge(result),
                   onTap: () => _select(result),
                 );
               },
@@ -170,6 +177,51 @@ class _PlaceSearchFieldState extends State<PlaceSearchField> {
           ),
       ],
     );
+  }
+
+  Widget? _routeBadge(PlaceResult result) {
+    final route = widget.routePoints;
+    if (route == null || route.length < 2) return null;
+    final distance = nearestOnRoute(route, result.position).distanceMeters;
+    final onRoute = distance <= kOnRouteThresholdMeters;
+    final color = onRoute ? const Color(0xFF2E7D32) : const Color(0xFFEF6C00);
+    final text = onRoute
+        ? 'na rota • ${_fmt(distance)}'
+        : '${_fmt(distance)} da rota';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            onRoute ? Icons.check_circle : Icons.route,
+            size: 12,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _fmt(double meters) {
+    if (meters < 1000) return '${meters.round()} m';
+    final km = meters / 1000;
+    return km >= 10
+        ? '${km.round()} km'
+        : '${km.toStringAsFixed(1).replaceAll('.', ',')} km';
   }
 
   static IconData _iconFor(StopType type) => switch (type) {

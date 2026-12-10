@@ -10,7 +10,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models.dart';
 import '../providers.dart';
 import '../services/alert_service.dart';
+import '../services/place_search.dart';
 import '../services/route_service.dart';
+import 'place_preview_screen.dart';
 import 'place_search_field.dart';
 import 'replay_screen.dart';
 import 'settings_screen.dart';
@@ -1944,9 +1946,87 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
+  Widget _selectedPlaceRouteLine(LatLng position) {
+    final route = _route;
+    if (route == null || route.points.length < 2) {
+      return Text(
+        'Rota ainda não calculada — toque em "Ver no mapa" para conferir.',
+        style: Theme.of(context).textTheme.bodySmall,
+      );
+    }
+    final info = nearestOnRoute(route.points, position);
+    final onRoute = info.distanceMeters <= kOnRouteThresholdMeters;
+    final color = onRoute ? const Color(0xFF2E7D32) : const Color(0xFFEF6C00);
+    final text = onRoute
+        ? 'Na rota • a ${_fmtDistance(info.distanceMeters)} da pista'
+        : 'Fora da rota • ${_fmtDistance(info.distanceMeters)} da pista mais próxima';
+    return Row(
+      children: [
+        Icon(
+          onRoute ? Icons.check_circle : Icons.warning_amber_rounded,
+          size: 16,
+          color: color,
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<bool> _openPlacePreview({
+    required PlaceResult result,
+    required StopType type,
+    required String title,
+    required TripSnapshot trip,
+  }) async {
+    final route = _route;
+    double? distanceToRoute;
+    LatLng? nearestPoint;
+    double? aheadMeters;
+    if (route != null && route.points.length >= 2) {
+      final info = nearestOnRoute(route.points, result.position);
+      distanceToRoute = info.distanceMeters;
+      nearestPoint = info.nearestPoint;
+      final my = _myPosition;
+      if (my != null) {
+        aheadMeters =
+            info.alongMeters - nearestOnRoute(route.points, my).alongMeters;
+      }
+    }
+    final confirmed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => PlacePreviewScreen(
+          title: title,
+          subtitle: result.subtitle,
+          position: result.position,
+          type: type,
+          routePoints: route?.points,
+          distanceToRouteMeters: distanceToRoute,
+          nearestPoint: nearestPoint,
+          aheadMeters: aheadMeters,
+          myPosition: _myPosition,
+          myHeading: _hasHeading ? _smoothedHeading : _myHeading,
+          destination: trip.destination,
+        ),
+      ),
+    );
+    return confirmed ?? false;
+  }
+
   void _showAddStopDialog(TripSnapshot trip, Session? session) {
     final labelController = TextEditingController();
     LatLng? selectedPosition;
+    PlaceResult? selectedResult;
     StopType type = StopType.custom;
     int radius = 150;
 
@@ -1965,20 +2045,49 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   hint: 'Ex: Rosinha, Posto da A2',
                   controller: labelController,
                   near: _myPosition,
+                  routePoints: _route?.points,
                   onSelected: (result) {
                     setState(() {
+                      selectedResult = result;
                       selectedPosition = result.position;
                       type = result.suggestedType;
                     });
                   },
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  selectedPosition == null
-                      ? 'Sem resultado: a parada será criada na sua posição atual.'
-                      : 'Local encontrado: ${selectedPosition!.latitude.toStringAsFixed(5)}, ${selectedPosition!.longitude.toStringAsFixed(5)}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
+                if (selectedResult == null)
+                  Text(
+                    'Sem resultado: a parada será criada na sua posição atual.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else ...[
+                  _selectedPlaceRouteLine(selectedResult!.position),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final result = selectedResult!;
+                      final typed = labelController.text.trim();
+                      final confirmed = await _openPlacePreview(
+                        result: result,
+                        type: type,
+                        title: typed.isNotEmpty ? typed : result.title,
+                        trip: trip,
+                      );
+                      if (!context.mounted) return;
+                      if (!confirmed) {
+                        // Não era este lugar: limpa a seleção para buscar outro.
+                        setState(() {
+                          selectedResult = null;
+                          selectedPosition = null;
+                          type = StopType.custom;
+                        });
+                        labelController.clear();
+                      }
+                    },
+                    icon: const Icon(Icons.map_outlined),
+                    label: const Text('Ver no mapa com a rota'),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 Text('Tipo', style: Theme.of(context).textTheme.labelLarge),
                 const SizedBox(height: 8),
