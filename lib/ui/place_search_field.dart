@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../models.dart';
 import '../services/place_search.dart';
 import '../services/route_service.dart';
+import 'widgets.dart';
 
 /// Campo de texto com busca de lugares (Photon + Nominatim) e debounce.
 /// Ao selecionar um resultado, devolve o ponto no mapa e o tipo sugerido.
@@ -18,6 +20,7 @@ class PlaceSearchField extends StatefulWidget {
     this.controller,
     this.near,
     this.routePoints,
+    this.confirmOnMap = true,
     required this.onSelected,
   });
 
@@ -25,6 +28,11 @@ class PlaceSearchField extends StatefulWidget {
   final String? hint;
   final String? initialValue;
   final TextEditingController? controller;
+
+  /// Ao tocar num resultado, abre [PlaceConfirmScreen] com o endereço
+  /// completo e o ponto no mapa; só devolve o resultado se o usuário
+  /// confirmar com "É aqui mesmo".
+  final bool confirmOnMap;
 
   /// Posição usada para priorizar resultados próximos.
   final LatLng? near;
@@ -44,6 +52,7 @@ class _PlaceSearchFieldState extends State<PlaceSearchField> {
   final PlaceSearch _search = PlaceSearch();
   List<PlaceResult> _results = const [];
   bool _searching = false;
+  bool _noResults = false;
   Timer? _debounce;
   bool _ignoringChanges = false;
   int _requestId = 0;
@@ -61,6 +70,7 @@ class _PlaceSearchFieldState extends State<PlaceSearchField> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _search.close();
     _controller.removeListener(_onTextChanged);
     if (_ownsController) _controller.dispose();
     super.dispose();
@@ -73,27 +83,41 @@ class _PlaceSearchFieldState extends State<PlaceSearchField> {
     _debounce?.cancel();
     final term = _controller.text.trim();
     if (term.length < 3) {
-      if (_results.isNotEmpty || _searching) {
+      if (_results.isNotEmpty || _searching || _noResults) {
         setState(() {
           _results = const [];
           _searching = false;
+          _noResults = false;
         });
       }
       return;
     }
-    setState(() => _searching = true);
-    _debounce = Timer(const Duration(milliseconds: 450), () async {
+    setState(() {
+      _searching = true;
+      _noResults = false;
+    });
+    _debounce = Timer(const Duration(milliseconds: 250), () async {
       final id = ++_requestId;
       final results = await _search.search(term, near: widget.near);
       if (!mounted || id != _requestId) return;
       setState(() {
         _results = results;
         _searching = false;
+        _noResults = results.isEmpty;
       });
     });
   }
 
-  void _select(PlaceResult result) {
+  Future<void> _select(PlaceResult result) async {
+    if (widget.confirmOnMap) {
+      final confirmed = await Navigator.of(context).push<PlaceResult>(
+        MaterialPageRoute(
+          builder: (_) => PlaceConfirmScreen(result: result),
+        ),
+      );
+      if (!mounted || confirmed == null) return;
+      result = confirmed;
+    }
     _ignoringChanges = true;
     _controller.text = result.title;
     _ignoringChanges = false;
@@ -128,6 +152,17 @@ class _PlaceSearchFieldState extends State<PlaceSearchField> {
                 : null,
           ),
         ),
+        if (_noResults)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'Nenhum endereço encontrado para essa busca — '
+              'toque no mapa para marcar o local manualmente.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ),
         if (_results.isNotEmpty)
           Container(
             margin: const EdgeInsets.only(top: 6),
@@ -230,4 +265,117 @@ class _PlaceSearchFieldState extends State<PlaceSearchField> {
     StopType.fuel => Icons.local_gas_station,
     StopType.custom => Icons.place,
   };
+}
+
+/// Tela de confirmação do local escolhido na busca: endereço completo e
+/// o ponto no mapa. Devolve o [PlaceResult] somente se o usuário tocar
+/// em "É aqui mesmo"; "Escolher outro" retorna null.
+class PlaceConfirmScreen extends StatelessWidget {
+  const PlaceConfirmScreen({super.key, required this.result});
+
+  final PlaceResult result;
+
+  String get _fullAddress {
+    if (result.address.isNotEmpty) return result.address;
+    return [
+      result.title,
+      if (result.subtitle.isNotEmpty && result.subtitle != result.title)
+        result.subtitle,
+    ].join(', ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Confirmar local')),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: FlutterMap(
+              options: MapOptions(
+                initialCenter: result.position,
+                initialZoom: 16,
+              ),
+              children: [
+                ...buildTileLayers(
+                  dark: Theme.of(context).brightness == Brightness.dark,
+                ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: result.position,
+                      width: 44,
+                      height: 44,
+                      alignment: Alignment.bottomCenter,
+                      child: Icon(
+                        Icons.place,
+                        color: scheme.error,
+                        size: 40,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'É aqui mesmo?',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _fullAddress,
+                  style: Theme.of(context).textTheme.bodyLarge,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${result.position.latitude.toStringAsFixed(5)}, '
+                  '${result.position.longitude.toStringAsFixed(5)}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                    ),
+                    child: const Text('Escolher outro'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.pop(context, result),
+                    icon: const Icon(Icons.check),
+                    label: const Text('É aqui mesmo'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

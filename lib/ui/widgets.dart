@@ -5,25 +5,59 @@ import 'package:flutter_map/flutter_map.dart';
 // --dart-define=CARTO_KEY=sua_chave. Sem chave, cai para o OpenStreetMap.
 const _cartoKey = String.fromEnvironment('CARTO_KEY');
 
-/// [labels] falso usa os tiles do CARTO sem texto — usado no modo primeira
-/// pessoa, porque tiles raster giram os rótulos junto com o mapa.
-TileLayer buildTileLayer({bool labels = true, bool dark = false}) {
-  if (_cartoKey.isEmpty) {
-    return TileLayer(
-      urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-      userAgentPackageName: 'com.comboio.comboio',
-      maxZoom: 19,
-    );
-  }
-  final style = dark
-      ? (labels ? 'dark_all' : 'dark_nolabels')
-      : (labels ? 'voyager' : 'voyager_nolabels');
+/// Realça tiles escuros do CARTO por um fator multiplicativo, sem offset:
+/// o fundo continua escuro, mas ruas e textos ganham contraste.
+TileBuilder _brightenTile(double factor) {
+  return (context, tileWidget, tile) => ColorFiltered(
+    colorFilter: ColorFilter.matrix(<double>[
+      factor, 0, 0, 0, 0,
+      0, factor, 0, 0, 0,
+      0, 0, factor, 0, 0,
+      0, 0, 0, 1, 0,
+    ]),
+    child: tileWidget,
+  );
+}
+
+TileLayer _cartoLayer(String style, {TileBuilder? tileBuilder}) {
   return TileLayer(
     urlTemplate:
         'https://basemaps.cartocdn.com/rastertiles/$style/{z}/{x}/{y}@2x.png?key=$_cartoKey',
     userAgentPackageName: 'com.comboio.comboio',
     maxZoom: 20,
+    tileBuilder: tileBuilder,
   );
+}
+
+/// [labels] falso usa os tiles do CARTO sem texto — usado no modo primeira
+/// pessoa, porque tiles raster giram os rótulos junto com o mapa.
+///
+/// No modo escuro os rótulos do `dark_all` são cinza sobre fundo quase
+/// preto e ficam ilegíveis; por isso montamos a base sem texto (`dark_nolabels`,
+/// realce leve) com a camada só de rótulos (`dark_only_labels`, realce maior)
+/// por cima, em vez de realçar o tile completo.
+List<Widget> buildTileLayers({bool labels = true, bool dark = false}) {
+  if (_cartoKey.isEmpty) {
+    return [
+      TileLayer(
+        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        userAgentPackageName: 'com.comboio.comboio',
+        maxZoom: 19,
+        // Sem CARTO, escurece o tile claro do OSM em vez de exibi-lo claro.
+        tileBuilder: dark ? darkModeTileBuilder : null,
+      ),
+    ];
+  }
+  if (!dark) {
+    return [_cartoLayer(labels ? 'voyager' : 'voyager_nolabels')];
+  }
+  if (!labels) {
+    return [_cartoLayer('dark_nolabels', tileBuilder: _brightenTile(1.3))];
+  }
+  return [
+    _cartoLayer('dark_nolabels', tileBuilder: _brightenTile(1.3)),
+    _cartoLayer('dark_only_labels', tileBuilder: _brightenTile(1.4)),
+  ];
 }
 
 class StatusPill extends StatelessWidget {

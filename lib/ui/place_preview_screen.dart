@@ -133,7 +133,7 @@ class _PlacePreviewScreenState extends State<PlacePreviewScreen> {
               maxZoom: 19,
             ),
             children: [
-              buildTileLayer(
+              ...buildTileLayers(
                 dark: Theme.of(context).brightness == Brightness.dark,
               ),
               if (hasRoute)

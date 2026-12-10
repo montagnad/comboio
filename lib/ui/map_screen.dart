@@ -687,25 +687,43 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // Nada de linha reta de fallback: enquanto a rota não chega, não há linha.
     final routePoints = _myPosition == null ? null : _routeFrom(_myPosition!);
 
+    // Rótulo do pin: endereço completo de Airbnb estoura o marcador —
+    // só mostra o nome quando ele é curto; senão, apenas "Destino".
+    final pinLabelRaw = trip.destinationLabel.trim();
+    final pinLabel = pinLabelRaw.isNotEmpty && pinLabelRaw.length <= 22
+        ? pinLabelRaw
+        : 'Destino';
     final destinationMarker = trip.destination == null
         ? <Marker>[]
         : [
             Marker(
               point: trip.destination!,
-              width: 44,
-              height: 44,
+              width: 140,
+              height: 64,
               rotate: true,
               alignment: Alignment.bottomCenter,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.beach_access, color: Colors.teal, size: 34),
-                  Text(
-                    trip.destinationLabel,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      backgroundColor: Colors.white70,
+                  const Icon(Icons.beach_access, color: Colors.teal, size: 30),
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 124),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white70,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      pinLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ],
@@ -729,7 +747,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
             onMapEvent: _onMapEvent,
           ),
           children: [
-            buildTileLayer(
+            ...buildTileLayers(
               labels: !_firstPerson,
               dark: Theme.of(context).brightness == Brightness.dark,
             ),
@@ -974,7 +992,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
       padding: const EdgeInsets.fromLTRB(14, 6, 6, 16),
       decoration: const BoxDecoration(
         color: Color(0xFF0D4F8B),
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(28),
+          topRight: Radius.circular(28),
+          bottomRight: Radius.circular(28),
+        ),
         boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 18)],
       ),
       child: Column(
@@ -2046,6 +2068,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   controller: labelController,
                   near: _myPosition,
                   routePoints: _route?.points,
+                  // A confirmação da parada é a prévia sobre a rota
+                  // ("Ver no mapa com a rota"), não a tela genérica.
+                  confirmOnMap: false,
                   onSelected: (result) {
                     setState(() {
                       selectedResult = result;

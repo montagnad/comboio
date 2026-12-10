@@ -200,7 +200,7 @@ class _ReplayScreenState extends ConsumerState<ReplayScreen> {
                     ),
                   ),
                   children: [
-                    buildTileLayer(
+                    ...buildTileLayers(
                       dark: Theme.of(context).brightness == Brightness.dark,
                     ),
                     PolylineLayer(polylines: polylines),

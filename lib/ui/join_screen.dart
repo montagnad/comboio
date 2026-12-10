@@ -18,13 +18,16 @@ class JoinScreen extends ConsumerStatefulWidget {
 class _JoinScreenState extends ConsumerState<JoinScreen> {
   final _nameController = TextEditingController(text: 'Eu');
   final _tripNameController = TextEditingController(text: 'Comboio praia');
-  final _destinationLabelController = TextEditingController(
-    text: 'Capão da Canoa',
-  );
+  final _destinationLabelController = TextEditingController();
   final _codeController = TextEditingController();
   final _mapController = MapController();
 
-  LatLng _destination = const LatLng(-29.7508278, -50.0210729);
+  /// Centro inicial apenas da *vista* do mapa, enquanto nenhum destino
+  /// foi definido — não é um destino escolhido.
+  static const _fallbackView = LatLng(-29.7508278, -50.0210729);
+
+  /// Nulo até o usuário pesquisar/confirmar um endereço ou tocar no mapa.
+  LatLng? _destination;
   int _destinationRadius = 200;
   int _color = memberColors.first;
   bool _creating = true;
@@ -49,6 +52,10 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
       _message('Digite os 6 dígitos do código da viagem.');
       return;
     }
+    if (_creating && _destination == null) {
+      _message('Pesquise e confirme o endereço do destino primeiro.');
+      return;
+    }
 
     setState(() => _busy = true);
     try {
@@ -61,7 +68,7 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
           destinationLabel: _destinationLabelController.text.trim().isEmpty
               ? 'Destino'
               : _destinationLabelController.text.trim(),
-          destination: _destination,
+          destination: _destination!,
           memberName: name,
           color: _color,
           destinationRadius: _destinationRadius,
@@ -184,7 +191,7 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
                 const SizedBox(height: 16),
                 PlaceSearchField(
                   label: 'Para onde vamos? (pesquise o endereço exato)',
-                  hint: 'Ex: Rua tal, Capão da Canoa',
+                  hint: 'Pesquise o endereço completo',
                   controller: _destinationLabelController,
                   near: _destination,
                   onSelected: (result) {
@@ -196,7 +203,12 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'Ajuste o pino no mapa se quiser e escolha o raio de chegada:',
+                  _destination == null
+                      ? 'Nenhum destino definido: pesquise, confirme no mapa '
+                            'ou toque no mapa para marcar o destino. Escolha '
+                            'também o raio de chegada:'
+                      : 'Destino marcado — ajuste o pino no mapa se quiser '
+                            'e escolha o raio de chegada:',
                   style: Theme.of(context).textTheme.labelMedium,
                 ),
                 const SizedBox(height: 8),
@@ -220,29 +232,30 @@ class _JoinScreenState extends ConsumerState<JoinScreen> {
                     child: FlutterMap(
                       mapController: _mapController,
                       options: MapOptions(
-                        initialCenter: _destination,
+                        initialCenter: _destination ?? _fallbackView,
                         initialZoom: 10,
                         onTap: (_, point) =>
                             setState(() => _destination = point),
                       ),
                       children: [
-                        buildTileLayer(
+                        ...buildTileLayers(
                           dark: Theme.of(context).brightness == Brightness.dark,
                         ),
-                        MarkerLayer(
-                          markers: [
-                            Marker(
-                              point: _destination,
-                              width: 40,
-                              height: 40,
-                              child: const Icon(
-                                Icons.flag,
-                                color: Colors.red,
-                                size: 40,
+                        if (_destination != null)
+                          MarkerLayer(
+                            markers: [
+                              Marker(
+                                point: _destination!,
+                                width: 40,
+                                height: 40,
+                                child: const Icon(
+                                  Icons.flag,
+                                  color: Colors.red,
+                                  size: 40,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
+                            ],
+                          ),
                       ],
                     ),
                   ),
