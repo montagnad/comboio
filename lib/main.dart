@@ -8,11 +8,13 @@ import 'firebase_options.dart';
 import 'providers.dart';
 import 'repository.dart';
 import 'services/alert_service.dart';
+import 'services/tile_cache.dart';
 import 'ui/app.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  await initMapTileCache();
   final prefs = await SharedPreferences.getInstance();
   final options = DefaultFirebaseOptions.currentPlatform;
   final configured =

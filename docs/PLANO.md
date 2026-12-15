@@ -61,6 +61,7 @@ trips/{tripId}
 3. UI mostra `lastSeen` com rótulo honesto ("agora", "há X min", "sem sinal"). Nunca finge dado fresco.
 4. Status efetivo = `connected && lastSeen recente ? (velocidade < 2 ? parado : andando) : sem sinal`.
 5. `codes/{code}` e o cache local garantem que o grupo seja reencontrado após reiniciar o app sem rede.
+6. Tiles do mapa: `BuiltInMapCachingProvider` do flutter_map configurado em `initMapTileCache()` com diretório persistente (`getApplicationSupportDirectory`), até 450 MB e validade de 180 dias — tiles já vistos são servidos do disco sem depender da rede. O botão de download no cabeçalho do mapa baixa os tiles da rota restante nos zooms 8–15, com margem de ~1 km para cada lado (tema atual; claro baixa `voyager`, escuro baixa `dark_nolabels` + `dark_only_labels`). Offline, o mapa limita o zoom nativo a 15 para ampliar os tiles baixados em vez de ficar em branco. O download em lote usa o CARTO (com `CARTO_KEY`); sem chave, o botão explica que o OSM público não permite baixar tiles em lote.
 
 ## Localização em background (Android)
 

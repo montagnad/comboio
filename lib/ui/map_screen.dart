@@ -14,6 +14,8 @@ import '../providers.dart';
 import '../services/alert_service.dart';
 import '../services/place_search.dart';
 import '../services/route_service.dart';
+import '../services/tile_cache.dart';
+import 'offline_map_sheet.dart';
 import 'place_preview_screen.dart';
 import 'place_search_field.dart';
 import 'replay_screen.dart';
@@ -836,6 +838,29 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
+  Future<void> _showOfflineMapSheet(TripSnapshot trip) async {
+    final myPosition = _myPosition;
+    final points = (myPosition != null ? _routeFrom(myPosition) : null) ??
+        _route?.points ??
+        const <LatLng>[];
+    if (points.length < 2) {
+      _message(
+        'A rota até o destino ainda não está pronta. Tente de novo em instantes.',
+      );
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => OfflineMapSheet(
+        routePoints: points,
+        dark: Theme.of(context).brightness == Brightness.dark,
+        destinationLabel: trip.destinationLabel,
+      ),
+    );
+  }
+
   Future<void> _leaveTrip() async {
     await ref.read(trackerProvider).stop();
     await ref.read(repositoryProvider).clearSession();
@@ -1048,6 +1073,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
             ...buildTileLayers(
               labels: !_firstPerson,
               dark: Theme.of(context).brightness == Brightness.dark,
+              // Offline, amplia os tiles do zoom 15 já baixados em vez de
+              // pedir zooms mais altos que ficariam em branco.
+              maxNativeZoom: connected || demo ? null : offlineMaxZoom,
             ),
             if (routePoints != null && routePoints.length >= 2)
               PolylineLayer(
@@ -1345,6 +1373,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 ),
               ],
               const Spacer(),
+              _headerIcon(
+                Icons.download_for_offline_outlined,
+                'Baixar mapa da rota',
+                () => _showOfflineMapSheet(trip),
+              ),
               _headerIcon(
                 Icons.history,
                 'Replay da viagem',

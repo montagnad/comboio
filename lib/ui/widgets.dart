@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 
-// Gere uma chave gratuita em https://carto.com/basemaps/ e rode o build com
-// --dart-define=CARTO_KEY=sua_chave. Sem chave, cai para o OpenStreetMap.
-const _cartoKey = String.fromEnvironment('CARTO_KEY');
+import '../services/tile_cache.dart';
 
 /// Realça tiles escuros do CARTO por um fator multiplicativo, sem offset:
 /// o fundo continua escuro, mas ruas e textos ganham contraste.
@@ -35,14 +33,15 @@ TileBuilder _brightenTile(double factor) {
   );
 }
 
-TileLayer _cartoLayer(String style, {TileBuilder? tileBuilder}) {
-  return TileLayer(
-    urlTemplate:
-        'https://basemaps.cartocdn.com/rastertiles/$style/{z}/{x}/{y}@2x.png?key=$_cartoKey',
-    userAgentPackageName: 'com.comboio.comboio',
-    maxZoom: 20,
-    tileBuilder: tileBuilder,
-  );
+TileBuilder? _tileBuilderFor(MapTileLayerSpec spec, {required bool dark}) {
+  if (!usingCarto) {
+    // Sem CARTO, escurece o tile claro do OSM em vez de exibi-lo claro.
+    return dark ? darkModeTileBuilder : null;
+  }
+  if (!dark) return null;
+  if (spec.style == 'dark_only_labels') return _brightenTile(1.4);
+  if (spec.style == 'dark_nolabels') return _brightenTile(1.3);
+  return null;
 }
 
 /// [labels] falso usa os tiles do CARTO sem texto — usado no modo primeira
@@ -52,27 +51,26 @@ TileLayer _cartoLayer(String style, {TileBuilder? tileBuilder}) {
 /// preto e ficam ilegíveis; por isso montamos a base sem texto (`dark_nolabels`,
 /// realce leve) com a camada só de rótulos (`dark_only_labels`, realce maior)
 /// por cima, em vez de realçar o tile completo.
-List<Widget> buildTileLayers({bool labels = true, bool dark = false}) {
-  if (_cartoKey.isEmpty) {
-    return [
-      TileLayer(
-        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-        userAgentPackageName: 'com.comboio.comboio',
-        maxZoom: 19,
-        // Sem CARTO, escurece o tile claro do OSM em vez de exibi-lo claro.
-        tileBuilder: dark ? darkModeTileBuilder : null,
-      ),
-    ];
-  }
-  if (!dark) {
-    return [_cartoLayer(labels ? 'voyager' : 'voyager_nolabels')];
-  }
-  if (!labels) {
-    return [_cartoLayer('dark_nolabels', tileBuilder: _brightenTile(1.3))];
-  }
+///
+/// [maxNativeZoom] limita o zoom máximo buscado na rede; usado quando o app
+/// está offline para ampliar os tiles do zoom 15 já baixados em vez de pedir
+/// tiles novos (que ficariam em branco).
+List<Widget> buildTileLayers({
+  bool labels = true,
+  bool dark = false,
+  int? maxNativeZoom,
+}) {
+  final specs = mapTileLayersFor(dark: dark, labels: labels);
   return [
-    _cartoLayer('dark_nolabels', tileBuilder: _brightenTile(1.3)),
-    _cartoLayer('dark_only_labels', tileBuilder: _brightenTile(1.4)),
+    for (final spec in specs)
+      TileLayer(
+        urlTemplate: spec.urlTemplate,
+        fallbackUrl: spec.fallbackUrlTemplate,
+        userAgentPackageName: 'com.comboio.comboio',
+        maxZoom: spec.isCarto ? 20 : 19,
+        maxNativeZoom: maxNativeZoom ?? 19,
+        tileBuilder: _tileBuilderFor(spec, dark: dark),
+      ),
   ];
 }
 
@@ -189,7 +187,7 @@ class ColorPicker extends StatelessWidget {
 /// Créditos exigidos pelos provedores dos tiles do mapa. Com o CARTO
 /// configurado, ele também precisa ser citado; sem chave, só o OSM.
 String get mapAttribution =>
-    _cartoKey.isEmpty ? '© OpenStreetMap' : '© OpenStreetMap · © CARTO';
+    usingCarto ? '© OpenStreetMap · © CARTO' : '© OpenStreetMap';
 
 /// Créditos discretos sobre o mapa. Coloque dentro de um [Stack] que
 /// contenha o mapa.

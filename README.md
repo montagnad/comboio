@@ -29,6 +29,7 @@ Baixe o APK mais recente em **[Releases](https://github.com/montagnad/comboio/re
 - **Alerta de ficou para trás/parado** com notificação local.
 - **Replay da viagem** com trilhas coloridas e linha do tempo.
 - **Offline-first** com persistência do Realtime Database e presença via `onDisconnect`.
+- **Mapa offline da rota**: cache persistente de tiles e download do trajeto até o destino pelo botão de download no cabeçalho do mapa (requer `CARTO_KEY`).
 - **Modo demo/showcase** para testar sem Firebase.
 
 ## Stack
@@ -56,6 +57,9 @@ flutter run --dart-define=DEMO=true
 
 # build com mapa @2x (chave gratuita em https://carto.com/basemaps/)
 flutter build apk --release --dart-define=CARTO_KEY=sua_chave
+
+# ou guardando a chave em config/dart_defines.json (ignorado pelo git)
+flutter build apk --release --dart-define-from-file=config/dart_defines.json
 
 # APK de divulgação com o cenário de 3 carros
 flutter build apk --release --dart-define=SHOWCASE=true --dart-define=CARTO_KEY=sua_chave
