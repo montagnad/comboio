@@ -186,25 +186,30 @@ class _ReplayScreenState extends ConsumerState<ReplayScreen> {
           return Column(
             children: [
               Expanded(
-                child: FlutterMap(
-                  options: MapOptions(
-                    initialCameraFit: CameraFit.coordinates(
-                      coordinates: allPoints
-                          .map((point) => point.position)
-                          .toList(),
-                      padding: const EdgeInsets.all(40),
-                      maxZoom: 15,
-                    ),
-                    interactionOptions: const InteractionOptions(
-                      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
-                    ),
-                  ),
+                child: Stack(
                   children: [
-                    ...buildTileLayers(
-                      dark: Theme.of(context).brightness == Brightness.dark,
+                    FlutterMap(
+                      options: MapOptions(
+                        initialCameraFit: CameraFit.coordinates(
+                          coordinates: allPoints
+                              .map((point) => point.position)
+                              .toList(),
+                          padding: const EdgeInsets.all(40),
+                          maxZoom: 15,
+                        ),
+                        interactionOptions: const InteractionOptions(
+                          flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                        ),
+                      ),
+                      children: [
+                        ...buildTileLayers(
+                          dark: Theme.of(context).brightness == Brightness.dark,
+                        ),
+                        PolylineLayer(polylines: polylines),
+                        MarkerLayer(markers: markers),
+                      ],
                     ),
-                    PolylineLayer(polylines: polylines),
-                    MarkerLayer(markers: markers),
+                    const MapAttribution(),
                   ],
                 ),
               ),

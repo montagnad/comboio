@@ -25,6 +25,10 @@ abstract class TripRepository {
     required String memberName,
     required int color,
   });
+
+  /// Consulta a viagem de um código sem entrar nela. Retorna `null` se o
+  /// código não existir. Usado para mostrar nome/destino antes do join.
+  Future<TripSnapshot?> previewTrip(String code);
   Stream<TripSnapshot> watchTrip(String tripId);
   Stream<bool> watchConnection();
   Future<void> updatePosition({
@@ -49,6 +53,7 @@ abstract class TripRepository {
   Future<void> appendTrackPoint(String tripId, String uid, LatLng position);
   Future<Map<String, List<TrackPoint>>> loadTracks(String tripId);
   Future<void> setActiveStop(String tripId, String? stopId);
+  Future<void> removeStop(String tripId, String stopId);
   Future<void> endTrip(String tripId);
   Future<void> renameMember(String tripId, String uid, String name, int color);
 }
@@ -213,6 +218,21 @@ class FirebaseTripRepository implements TripRepository {
   }
 
   @override
+  Future<TripSnapshot?> previewTrip(String code) async {
+    final normalized = code.trim().toUpperCase();
+    if (normalized.length != 6) return null;
+    // As regras de `trips` exigem auth; o anônimo é criado já aqui para a
+    // prévia funcionar antes de o usuário confirmar o join.
+    await _ensureUid();
+    final codeResult = await _db.ref('codes/$normalized').once();
+    final tripId = codeResult.snapshot.value as String?;
+    if (tripId == null) return null;
+    final trip = await _db.ref('trips/$tripId').once();
+    if (trip.snapshot.value == null) return null;
+    return _mapTrip(tripId, trip.snapshot);
+  }
+
+  @override
   Stream<TripSnapshot> watchTrip(String tripId) => _db
       .ref('trips/$tripId')
       .onValue
@@ -331,6 +351,16 @@ class FirebaseTripRepository implements TripRepository {
   @override
   Future<void> setActiveStop(String tripId, String? stopId) =>
       _db.ref('trips/$tripId').update({'activeStopId': stopId});
+
+  @override
+  Future<void> removeStop(String tripId, String stopId) async {
+    final tripRef = _db.ref('trips/$tripId');
+    final active = await tripRef.child('activeStopId').once();
+    if (active.snapshot.value == stopId) {
+      await tripRef.update({'activeStopId': null});
+    }
+    await tripRef.child('stops/$stopId').remove();
+  }
 
   @override
   Future<void> endTrip(String tripId) =>
@@ -835,6 +865,24 @@ class DemoTripRepository implements TripRepository {
   }
 
   @override
+  Future<TripSnapshot?> previewTrip(String code) async {
+    final normalized = code.trim().toUpperCase();
+    if (normalized.length != 6) return null;
+    if (_trip.id.isNotEmpty) return _trip;
+    return TripSnapshot(
+      id: 'demo-trip',
+      code: normalized,
+      name: 'Comboio praia (demo)',
+      destination: const LatLng(-29.7508278, -50.0210729),
+      destinationLabel: 'Capão da Canoa',
+      activeStopId: null,
+      members: const [],
+      stops: const [],
+      ended: false,
+    );
+  }
+
+  @override
   Stream<TripSnapshot> watchTrip(String tripId) async* {
     yield _trip;
     yield* _controller.stream;
@@ -1052,6 +1100,25 @@ class DemoTripRepository implements TripRepository {
       activeStopId: stopId,
       members: _trip.members,
       stops: _trip.stops,
+      ended: _trip.ended,
+      destinationRadius: _trip.destinationRadius,
+      destinationArrivals: _trip.destinationArrivals,
+      messages: _trip.messages,
+    );
+    _emit();
+  }
+
+  @override
+  Future<void> removeStop(String tripId, String stopId) async {
+    _trip = TripSnapshot(
+      id: _trip.id,
+      code: _trip.code,
+      name: _trip.name,
+      destination: _trip.destination,
+      destinationLabel: _trip.destinationLabel,
+      activeStopId: _trip.activeStopId == stopId ? null : _trip.activeStopId,
+      members: _trip.members,
+      stops: _trip.stops.where((stop) => stop.id != stopId).toList(),
       ended: _trip.ended,
       destinationRadius: _trip.destinationRadius,
       destinationArrivals: _trip.destinationArrivals,

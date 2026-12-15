@@ -10,10 +10,26 @@ const _cartoKey = String.fromEnvironment('CARTO_KEY');
 TileBuilder _brightenTile(double factor) {
   return (context, tileWidget, tile) => ColorFiltered(
     colorFilter: ColorFilter.matrix(<double>[
-      factor, 0, 0, 0, 0,
-      0, factor, 0, 0, 0,
-      0, 0, factor, 0, 0,
-      0, 0, 0, 1, 0,
+      factor,
+      0,
+      0,
+      0,
+      0,
+      0,
+      factor,
+      0,
+      0,
+      0,
+      0,
+      0,
+      factor,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
     ]),
     child: tileWidget,
   );
@@ -168,6 +184,57 @@ class ColorPicker extends StatelessWidget {
       }).toList(),
     );
   }
+}
+
+/// Créditos exigidos pelos provedores dos tiles do mapa. Com o CARTO
+/// configurado, ele também precisa ser citado; sem chave, só o OSM.
+String get mapAttribution =>
+    _cartoKey.isEmpty ? '© OpenStreetMap' : '© OpenStreetMap · © CARTO';
+
+/// Créditos discretos sobre o mapa. Coloque dentro de um [Stack] que
+/// contenha o mapa.
+class MapAttribution extends StatelessWidget {
+  const MapAttribution({super.key, this.alignment = Alignment.bottomRight});
+
+  final Alignment alignment;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Align(
+      alignment: alignment,
+      child: IgnorePointer(
+        child: Container(
+          margin: const EdgeInsets.all(6),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: (dark ? Colors.black : Colors.white).withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            mapAttribution,
+            style: TextStyle(
+              fontSize: 9,
+              color: dark ? Colors.white70 : Colors.black87,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Ícone de bateria coerente com o nível (0–100) informado por cada carro.
+IconData batteryIconFor(int? level) {
+  if (level == null) return Icons.battery_unknown;
+  if (level >= 95) return Icons.battery_full;
+  if (level >= 80) return Icons.battery_6_bar;
+  if (level >= 65) return Icons.battery_5_bar;
+  if (level >= 50) return Icons.battery_4_bar;
+  if (level >= 35) return Icons.battery_3_bar;
+  if (level >= 20) return Icons.battery_2_bar;
+  if (level >= 10) return Icons.battery_1_bar;
+  return Icons.battery_alert;
 }
 
 const memberColors = <int>[

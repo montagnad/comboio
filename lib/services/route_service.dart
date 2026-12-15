@@ -216,76 +216,18 @@ class RouteService {
     return _distance(_cachedFrom!, from) < _maxDrift;
   }
 
-  Future<RouteInfo?> fetch(LatLng from, LatLng to) async {
+  Future<RouteInfo?> fetch(LatLng from, LatLng to, {bool force = false}) async {
     final now = DateTime.now();
-    if (_isFresh(from, to, now)) return _cached;
+    if (!force && _isFresh(from, to, now)) return _cached;
 
     try {
-      final path =
-          '/route/v1/driving/${from.longitude},${from.latitude};${to.longitude},${to.latitude}';
-      final uri = Uri.https('router.project-osrm.org', path, {
-        'overview': 'full',
-        'geometries': 'geojson',
-        'steps': 'true',
-      });
-      final response = await _client
-          .get(uri, headers: {'User-Agent': _userAgent})
-          .timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200) return _cached;
-      final decoded =
-          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-      if (decoded['code'] != 'Ok') return _cached;
-      final routes = (decoded['routes'] as List?) ?? const [];
-      if (routes.isEmpty) return _cached;
-
-      final route = routes.first as Map<String, dynamic>;
-      final coordinates =
-          (((route['geometry'] as Map?)?['coordinates']) as List?) ?? const [];
-      final points = coordinates.whereType<List>().map((pair) {
-        return LatLng((pair[1] as num).toDouble(), (pair[0] as num).toDouble());
-      }).toList();
-      if (points.isEmpty) return _cached;
-
-      final cumulative = <double>[0];
-      for (var i = 1; i < points.length; i++) {
-        cumulative.add(cumulative.last + _distance(points[i - 1], points[i]));
-      }
-
-      final steps = <RouteStep>[];
-      final legs = (route['legs'] as List?) ?? const [];
-      for (final leg in legs.whereType<Map<String, dynamic>>()) {
-        final legSteps = (leg['steps'] as List?) ?? const [];
-        for (final raw in legSteps.whereType<Map<String, dynamic>>()) {
-          final maneuver = Map<String, dynamic>.from(
-            maneuverOf(raw) ?? const {},
-          );
-          final location = (maneuver['location'] as List?) ?? const [0.0, 0.0];
-          steps.add(
-            RouteStep(
-              type: maneuver['type'] as String? ?? 'continue',
-              modifier: maneuver['modifier'] as String? ?? '',
-              name: raw['name'] as String? ?? '',
-              location: LatLng(
-                (location[1] as num).toDouble(),
-                (location[0] as num).toDouble(),
-              ),
-              distanceMeters: (raw['distance'] as num?)?.toDouble() ?? 0,
-              durationSeconds: (raw['duration'] as num?)?.toDouble() ?? 0,
-              exit: maneuver['exit'] is num
-                  ? (maneuver['exit'] as num).toInt()
-                  : null,
-            ),
-          );
-        }
-      }
-
-      _cached = RouteInfo(
-        points: points,
-        distanceMeters: (route['distance'] as num?)?.toDouble() ?? 0,
-        durationSeconds: (route['duration'] as num?)?.toDouble() ?? 0,
-        steps: steps,
-        cumulative: cumulative,
+      final routes = await _requestRoutes(
+        _osrmUri(from, to, alternatives: false),
       );
+      if (routes.isEmpty) return _cached;
+      final route = _parseRoute(routes.first);
+      if (route.points.isEmpty) return _cached;
+      _cached = route;
       _cachedFrom = from;
       _cachedTo = to;
       _cachedAt = now;
@@ -294,6 +236,93 @@ class RouteService {
       // Sem rede: mantemos a rota anterior, se houver.
       return _cached;
     }
+  }
+
+  /// Até três rotas alternativas entre [from] e [to] (a primeira é a rota
+  /// padrão do OSRM). Não mexe no cache da rota principal.
+  Future<List<RouteInfo>> fetchAlternatives(LatLng from, LatLng to) async {
+    try {
+      final routes = await _requestRoutes(
+        _osrmUri(from, to, alternatives: true),
+      );
+      return routes
+          .map(_parseRoute)
+          .where((route) => route.points.length >= 2)
+          .take(3)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Uri _osrmUri(LatLng from, LatLng to, {required bool alternatives}) {
+    final path =
+        '/route/v1/driving/${from.longitude},${from.latitude};${to.longitude},${to.latitude}';
+    return Uri.https('router.project-osrm.org', path, {
+      'overview': 'full',
+      'geometries': 'geojson',
+      'steps': 'true',
+      if (alternatives) 'alternatives': 'true',
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> _requestRoutes(Uri uri) async {
+    final response = await _client
+        .get(uri, headers: {'User-Agent': _userAgent})
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200) return const [];
+    final decoded =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    if (decoded['code'] != 'Ok') return const [];
+    final routes = (decoded['routes'] as List?) ?? const [];
+    return routes.whereType<Map<String, dynamic>>().toList();
+  }
+
+  static RouteInfo _parseRoute(Map<String, dynamic> route) {
+    final coordinates =
+        (((route['geometry'] as Map?)?['coordinates']) as List?) ?? const [];
+    final points = coordinates.whereType<List>().map((pair) {
+      return LatLng((pair[1] as num).toDouble(), (pair[0] as num).toDouble());
+    }).toList();
+
+    final cumulative = <double>[0];
+    for (var i = 1; i < points.length; i++) {
+      cumulative.add(cumulative.last + _distance(points[i - 1], points[i]));
+    }
+
+    final steps = <RouteStep>[];
+    final legs = (route['legs'] as List?) ?? const [];
+    for (final leg in legs.whereType<Map<String, dynamic>>()) {
+      final legSteps = (leg['steps'] as List?) ?? const [];
+      for (final raw in legSteps.whereType<Map<String, dynamic>>()) {
+        final maneuver = Map<String, dynamic>.from(maneuverOf(raw) ?? const {});
+        final location = (maneuver['location'] as List?) ?? const [0.0, 0.0];
+        steps.add(
+          RouteStep(
+            type: maneuver['type'] as String? ?? 'continue',
+            modifier: maneuver['modifier'] as String? ?? '',
+            name: raw['name'] as String? ?? '',
+            location: LatLng(
+              (location[1] as num).toDouble(),
+              (location[0] as num).toDouble(),
+            ),
+            distanceMeters: (raw['distance'] as num?)?.toDouble() ?? 0,
+            durationSeconds: (raw['duration'] as num?)?.toDouble() ?? 0,
+            exit: maneuver['exit'] is num
+                ? (maneuver['exit'] as num).toInt()
+                : null,
+          ),
+        );
+      }
+    }
+
+    return RouteInfo(
+      points: points,
+      distanceMeters: (route['distance'] as num?)?.toDouble() ?? 0,
+      durationSeconds: (route['duration'] as num?)?.toDouble() ?? 0,
+      steps: steps,
+      cumulative: cumulative,
+    );
   }
 
   static Map<String, dynamic>? maneuverOf(Map<String, dynamic> step) {

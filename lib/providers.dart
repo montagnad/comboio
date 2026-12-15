@@ -12,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 import 'repository.dart';
+import 'services/position_filter.dart';
+import 'services/route_service.dart';
 
 final sharedPreferencesProvider = Provider<SharedPreferences>((ref) {
   throw UnimplementedError('Sobrescrito no bootstrap');
@@ -52,6 +54,20 @@ final repositoryProvider = Provider<TripRepository>((ref) {
 final isDemoProvider = Provider<bool>((ref) => false);
 final isShowcaseProvider = Provider<bool>((ref) => false);
 
+/// Rota escolhida entre as alternativas na tela de entrada. Vale só para este
+/// aparelho: cada membro parte de um lugar e escolhe a própria rota.
+final preferredRouteProvider =
+    NotifierProvider<PreferredRouteController, RouteInfo?>(
+      PreferredRouteController.new,
+    );
+
+class PreferredRouteController extends Notifier<RouteInfo?> {
+  @override
+  RouteInfo? build() => null;
+
+  void set(RouteInfo? route) => state = route;
+}
+
 final sessionProvider = FutureProvider<Session?>((ref) async {
   return ref.watch(repositoryProvider).readSession();
 });
@@ -84,16 +100,21 @@ class TripTracker {
   TripTracker(this._ref);
 
   final Ref _ref;
+  final PositionFilter _filter = PositionFilter();
+  final Battery _batterySensor = Battery();
   StreamSubscription<Position>? _positionSub;
   DateTime _lastWrite = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastTrackWrite = DateTime.fromMillisecondsSinceEpoch(0);
-  LatLng? _lastSentPosition;
+  DateTime? _lastBatteryRead;
+  int? _battery;
+  bool _wasMoving = false;
+  bool _sending = false;
   final Set<String> _announcedStops = {};
   bool _destinationAnnounced = false;
   bool _running = false;
 
-  /// Posição crua do GPS, atualizada a cada amostra. A UI usa isso para
-  /// desenhar a câmera própria sem esperar o round-trip do Firebase.
+  /// Posição filtrada do GPS, atualizada a cada amostra aceita. A UI usa isso
+  /// para desenhar a câmera própria sem esperar o round-trip do Firebase.
   final ValueNotifier<Position?> livePosition = ValueNotifier<Position?>(null);
 
   bool get isRunning => _running;
@@ -105,8 +126,8 @@ class TripTracker {
 
     final settings = AndroidSettings(
       accuracy: LocationAccuracy.high,
-      distanceFilter: 3,
-      intervalDuration: const Duration(seconds: 3),
+      distanceFilter: 1,
+      intervalDuration: const Duration(seconds: 1),
       foregroundNotificationConfig: const ForegroundNotificationConfig(
         notificationTitle: 'Comboio em execução',
         notificationText: 'Compartilhando sua posição com o grupo',
@@ -156,7 +177,19 @@ class TripTracker {
   }
 
   Future<void> _onPosition(Position position) async {
-    livePosition.value = position;
+    final now = DateTime.now();
+    final fix = _filter.add(
+      position: LatLng(position.latitude, position.longitude),
+      accuracy: position.accuracy,
+      speedMs: position.hasSpeed && position.speed >= 0 ? position.speed : 0,
+      heading: position.heading,
+      hasHeading: position.hasHeading && position.heading >= 0,
+      at: now,
+    );
+    if (fix == null) return;
+
+    livePosition.value = _toPosition(position, fix);
+
     final session = _ref.read(sessionProvider).value;
     if (session == null) return;
 
@@ -166,52 +199,39 @@ class TripTracker {
       return;
     }
 
-    final now = DateTime.now();
-    final speed = (position.speed * 3.6).clamp(0.0, 300.0).toDouble();
-    final moving = speed >= 2;
-    final interval = moving ? 10 : 60;
-    final positionNow = LatLng(position.latitude, position.longitude);
+    await _checkArrivals(session, fix.position, trip);
+    await _checkDestinationArrival(session, fix.position, trip);
 
-    final movedEnough =
-        _lastSentPosition == null ||
-        Geolocator.distanceBetween(
-              _lastSentPosition!.latitude,
-              _lastSentPosition!.longitude,
-              positionNow.latitude,
-              positionNow.longitude,
-            ) >
-            15;
-    if (!movedEnough && now.difference(_lastWrite).inSeconds < interval) {
-      return;
-    }
+    // Envio adaptativo: rápido anda em 1 Hz, médio a cada 2 s, lento a cada
+    // 5 s e parado só manda heartbeat a cada 60 s. Mudanças de estado
+    // (parou/voltou a andar) são comunicadas na hora.
+    if (_sending) return;
+    final interval = _writeInterval(fix.speedKmh, fix.moving);
+    final stateChanged = fix.moving != _wasMoving;
+    if (!stateChanged && now.difference(_lastWrite) < interval) return;
 
-    int? battery;
+    _sending = true;
     try {
-      battery = await Battery().batteryLevel;
-    } catch (_) {
-      battery = null;
-    }
-
-    try {
+      final battery = await _readBattery(now);
       await _ref
           .read(repositoryProvider)
           .updatePosition(
             tripId: session.tripId,
             uid: session.uid,
-            position: positionNow,
-            heading: position.heading,
-            speedKmh: speed,
+            position: fix.position,
+            heading: fix.heading >= 0 ? fix.heading : 0,
+            speedKmh: fix.speedKmh,
             battery: battery,
           );
       _lastWrite = now;
-      _lastSentPosition = positionNow;
-      if (moving &&
+      _wasMoving = fix.moving;
+      if (fix.moving &&
           now.difference(_lastTrackWrite) >= const Duration(seconds: 30)) {
         _lastTrackWrite = now;
         try {
           await _ref
               .read(repositoryProvider)
-              .appendTrackPoint(session.tripId, session.uid, positionNow);
+              .appendTrackPoint(session.tripId, session.uid, fix.position);
         } catch (_) {
           // O histórico é secundário; a próxima amostra tenta de novo.
         }
@@ -220,10 +240,59 @@ class TripTracker {
       // O RTDB enfileira a escrita quando está offline; se ainda assim falhar,
       // tentamos de novo na próxima amostra.
       debugPrint('Comboio: falha ao enviar posição (será reenviada): $error');
+    } finally {
+      _sending = false;
     }
+  }
 
-    await _checkArrivals(session, positionNow, trip);
-    await _checkDestinationArrival(session, positionNow, trip);
+  static Duration _writeInterval(double speedKmh, bool moving) {
+    if (!moving) return const Duration(seconds: 60);
+    if (speedKmh >= 30) return const Duration(seconds: 1);
+    if (speedKmh >= 10) return const Duration(seconds: 2);
+    return const Duration(seconds: 5);
+  }
+
+  Future<int?> _readBattery(DateTime now) async {
+    final last = _lastBatteryRead;
+    if (last != null &&
+        now.difference(last) < const Duration(seconds: 45)) {
+      return _battery;
+    }
+    _lastBatteryRead = now;
+    try {
+      _battery = await _batterySensor.batteryLevel;
+    } catch (_) {
+      // Mantém o último valor conhecido.
+    }
+    return _battery;
+  }
+
+  static Position _toPosition(Position raw, PositionFix fix) {
+    return Position(
+      longitude: fix.position.longitude,
+      latitude: fix.position.latitude,
+      timestamp: raw.timestamp,
+      accuracy: fix.accuracy,
+      altitude: raw.altitude,
+      altitudeAccuracy: raw.altitudeAccuracy,
+      heading: fix.heading,
+      headingAccuracy: raw.headingAccuracy,
+      speed: fix.speedKmh / 3.6,
+      speedAccuracy: raw.speedAccuracy,
+      floor: raw.floor,
+      isMocked: raw.isMocked,
+      verticalSpeed: raw.verticalSpeed,
+      verticalSpeedAccuracy: raw.verticalSpeedAccuracy,
+      hasAccuracy: true,
+      hasAltitude: raw.hasAltitude,
+      hasAltitudeAccuracy: raw.hasAltitudeAccuracy,
+      hasHeading: fix.heading >= 0,
+      hasHeadingAccuracy: raw.hasHeadingAccuracy,
+      hasSpeed: true,
+      hasSpeedAccuracy: raw.hasSpeedAccuracy,
+      hasVerticalSpeed: raw.hasVerticalSpeed,
+      hasVerticalSpeedAccuracy: raw.hasVerticalSpeedAccuracy,
+    );
   }
 
   Future<void> _checkArrivals(
@@ -283,7 +352,13 @@ class TripTracker {
     await _positionSub?.cancel();
     _positionSub = null;
     _running = false;
-    _lastSentPosition = null;
+    _filter.reset();
+    _lastWrite = DateTime.fromMillisecondsSinceEpoch(0);
+    _lastTrackWrite = DateTime.fromMillisecondsSinceEpoch(0);
+    _lastBatteryRead = null;
+    _battery = null;
+    _wasMoving = false;
+    _sending = false;
     _announcedStops.clear();
     _destinationAnnounced = false;
     livePosition.value = null;

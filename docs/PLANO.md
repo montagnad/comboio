@@ -68,7 +68,7 @@ Permissões no manifest: `ACCESS_FINE_LOCATION`, `ACCESS_BACKGROUND_LOCATION`, `
 
 O `geolocator` usa `AndroidSettings(foregroundNotificationConfig: ...)`, então a notificação "Comboio em execução" aparece e a amostragem continua com a tela desligada. No S23U (One UI / Android 14+), o usuário precisa autorizar "Permitir o tempo todo", notificações e desativar a otimização de bateria — o app abre a tela de ajustes para isso.
 
-Intervalo adaptativo: envia a cada 10 s quando andando e 60 s quando parado; amostra o GPS a cada 5 s com filtro de 5 m.
+Amostra o GPS a cada 1 s com filtro de posição (descarta amostras com precisão ruim, rejeita saltos impossíveis, congela parado para matar o jitter e suaviza andando). O envio é adaptativo: a cada 1 s acima de 30 km/h, 2 s entre 10 e 30 km/h, 5 s abaixo de 10 km/h e 60 s parado (heartbeat); transições parou/andou são enviadas na hora. A bateria é lida no máximo a cada 45 s.
 
 ## Alertas e lógica de viagem
 

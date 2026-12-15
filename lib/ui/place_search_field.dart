@@ -111,9 +111,7 @@ class _PlaceSearchFieldState extends State<PlaceSearchField> {
   Future<void> _select(PlaceResult result) async {
     if (widget.confirmOnMap) {
       final confirmed = await Navigator.of(context).push<PlaceResult>(
-        MaterialPageRoute(
-          builder: (_) => PlaceConfirmScreen(result: result),
-        ),
+        MaterialPageRoute(builder: (_) => PlaceConfirmScreen(result: result)),
       );
       if (!mounted || confirmed == null) return;
       result = confirmed;
@@ -293,30 +291,35 @@ class PlaceConfirmScreen extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-            child: FlutterMap(
-              options: MapOptions(
-                initialCenter: result.position,
-                initialZoom: 16,
-              ),
+            child: Stack(
               children: [
-                ...buildTileLayers(
-                  dark: Theme.of(context).brightness == Brightness.dark,
-                ),
-                MarkerLayer(
-                  markers: [
-                    Marker(
-                      point: result.position,
-                      width: 44,
-                      height: 44,
-                      alignment: Alignment.bottomCenter,
-                      child: Icon(
-                        Icons.place,
-                        color: scheme.error,
-                        size: 40,
-                      ),
+                FlutterMap(
+                  options: MapOptions(
+                    initialCenter: result.position,
+                    initialZoom: 16,
+                  ),
+                  children: [
+                    ...buildTileLayers(
+                      dark: Theme.of(context).brightness == Brightness.dark,
+                    ),
+                    MarkerLayer(
+                      markers: [
+                        Marker(
+                          point: result.position,
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.bottomCenter,
+                          child: Icon(
+                            Icons.place,
+                            color: scheme.error,
+                            size: 40,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
+                const MapAttribution(),
               ],
             ),
           ),

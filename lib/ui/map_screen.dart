@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../models.dart';
 import '../providers.dart';
@@ -45,6 +47,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
   bool _firstPerson = false;
   DateTime _lastAutoFit = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastCameraTargetAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime? _offRouteSince;
+  DateTime _lastForcedRoute = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _recalculating = false;
+  bool _usingPreferredRoute = false;
   List<int>? _stepIndexes;
   String? _lastShownMessageId;
   bool _messagesInitialized = false;
@@ -64,6 +70,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
   ({LatLng center, double zoom, double rotation})? _cameraFrom;
   ({LatLng center, double zoom, double rotation})? _cameraTo;
 
+  // Movimento exibido dos outros carros: cada snapshot do RTDB vira uma
+  // animação linear de `from` até `to` ao longo do intervalo esperado entre
+  // pacotes (e uma extrapolação curta por velocidade/rumo se o próximo atrasar).
+  Timer? _smoothTimer;
+  final Map<String, _MarkerMotion> _motions = {};
+  final Map<String, LatLng> _lastTargets = {};
+  final Map<String, DateTime> _lastTargetAt = {};
+
   @override
   void initState() {
     super.initState();
@@ -72,14 +86,108 @@ class _MapScreenState extends ConsumerState<MapScreen>
       duration: const Duration(milliseconds: 2200),
     )..addListener(_applyCameraAnimation);
     ref.read(trackerProvider).livePosition.addListener(_onLivePosition);
+    _startSmoothing();
     WidgetsBinding.instance.addPostFrameCallback((_) => _startTracker());
   }
 
   @override
   void dispose() {
+    _smoothTimer?.cancel();
     ref.read(trackerProvider).livePosition.removeListener(_onLivePosition);
     _cameraAnim.dispose();
     super.dispose();
+  }
+
+  /// Mantém os marcadores dos outros carros em movimento contínuo. Para cada
+  /// carro guarda uma animação linear entre a posição exibida e a última
+  /// recebida, com duração igual ao intervalo observado entre pacotes.
+  void _startSmoothing() {
+    _smoothTimer ??= Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (!mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        return;
+      }
+      final now = DateTime.now();
+      final active = _motions.values.any(
+        (motion) =>
+            now.difference(motion.startedAt) <
+            motion.duration + const Duration(seconds: 6),
+      );
+      if (active) setState(() {});
+    });
+  }
+
+  void _updateMotions(List<Member> members) {
+    final now = DateTime.now();
+    for (final member in members) {
+      final target = member.position;
+      if (target == null) continue;
+      final previousTarget = _lastTargets[member.uid];
+      if (previousTarget != null && _distance(previousTarget, target) < 0.5) {
+        continue;
+      }
+      final previousAt = _lastTargetAt[member.uid];
+      final previousMotion = _motions[member.uid];
+      var duration = const Duration(seconds: 3);
+      var from = previousMotion == null
+          ? target
+          : _positionOf(previousMotion, now);
+      if (previousAt != null) {
+        final gap = now.difference(previousAt);
+        if (gap > const Duration(seconds: 10)) {
+          // Ficou muito tempo sem enviar (parado/offline): encaixa direto.
+          from = target;
+          duration = const Duration(seconds: 1);
+        } else {
+          // Pequena folga para o próximo pacote normalmente chegar antes do
+          // fim da animação, evitando a extrapolação e a correção seguinte.
+          duration = Duration(
+            milliseconds: (gap.inMilliseconds * 1.15).round().clamp(1000, 6000),
+          );
+        }
+      }
+      _motions[member.uid] = _MarkerMotion(
+        from: from,
+        to: target,
+        startedAt: now,
+        duration: duration,
+        speedKmh: member.speedKmh,
+        heading: member.heading,
+      );
+      _lastTargets[member.uid] = target;
+      _lastTargetAt[member.uid] = now;
+    }
+  }
+
+  static LatLng _positionOf(_MarkerMotion motion, DateTime now) {
+    final elapsed = now.difference(motion.startedAt).inMilliseconds / 1000.0;
+    final seconds = motion.duration.inMilliseconds / 1000.0;
+    final t = seconds <= 0 ? 1.0 : (elapsed / seconds).clamp(0.0, 1.0);
+    var position = LatLng(
+      motion.from.latitude + (motion.to.latitude - motion.from.latitude) * t,
+      motion.from.longitude + (motion.to.longitude - motion.from.longitude) * t,
+    );
+    // Se o próximo pacote atrasa, segue um pouco além do alvo usando a
+    // velocidade/rumo do último pacote — limitado para não fugir da estrada.
+    if (t >= 1 && motion.speedKmh > 2 && motion.heading >= 0) {
+      final extra = (elapsed - seconds).clamp(0.0, 6.0);
+      if (extra > 0) {
+        final meters = (motion.speedKmh / 3.6 * extra).clamp(0.0, 120.0);
+        position = _offsetMeters(position, motion.heading, meters);
+      }
+    }
+    return position;
+  }
+
+  static LatLng _offsetMeters(LatLng from, double bearing, double meters) {
+    final radians = bearing * math.pi / 180;
+    return LatLng(
+      from.latitude + math.cos(radians) * meters / 111320.0,
+      from.longitude +
+          math.sin(radians) *
+              meters /
+              (111320.0 * math.cos(from.latitude * math.pi / 180)),
+    );
   }
 
   Future<void> _startTracker() async {
@@ -164,9 +272,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
     if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
     }
-    if (_firstPerson) {
-      _scheduleFirstPersonCamera();
-    }
+    // A câmera em primeira pessoa é atualizada no build, depois que
+    // `_updateMotions` já criou a animação desta amostra.
     setState(() {});
   }
 
@@ -178,7 +285,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    final from = _livePosition != null
+    final myUid = ref.read(sessionProvider).value?.uid;
+    final ownMotion = myUid == null ? null : _motions[myUid];
+    final ownMotionFresh =
+        ownMotion != null &&
+        now.difference(ownMotion.startedAt) <=
+            ownMotion.duration + const Duration(seconds: 2);
+    final from = ownMotionFresh
+        ? _positionOf(ownMotion, now)
+        : _livePosition != null
         ? LatLng(_livePosition!.latitude, _livePosition!.longitude)
         : _lastMe?.position;
     if (from == null) return;
@@ -430,18 +545,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     return _wrapAngle(current + delta * factor);
   }
 
-  bool _isAhead(Member me, Member other) {
-    if (other.position == null) return false;
-    final bearing = Geolocator.bearingBetween(
-      me.position!.latitude,
-      me.position!.longitude,
-      other.position!.latitude,
-      other.position!.longitude,
-    );
-    final difference = ((bearing - me.heading + 540) % 360) - 180;
-    return difference.abs() <= 100;
-  }
-
   void _toggleFirstPerson(TripSnapshot trip, Session? session) {
     setState(() {
       _firstPerson = !_firstPerson;
@@ -463,16 +566,45 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
-  Future<void> _updateRoute(LatLng from, LatLng to) async {
-    if (_routeBusy) return;
+  Future<void> _updateRoute(LatLng from, LatLng to, {bool force = false}) async {
+    if (_usingPreferredRoute || _routeBusy) return;
     _routeBusy = true;
-    final info = await _routeService.fetch(from, to);
+    final info = await _routeService.fetch(from, to, force: force);
     _routeBusy = false;
-    if (!mounted || info == null || identical(info, _route)) return;
+    if (!mounted) return;
+    if (_recalculating) {
+      _recalculating = false;
+      setState(() {});
+    }
+    if (info == null || identical(info, _route)) return;
     setState(() {
       _route = info;
       _stepIndexes = _indexSteps(info);
     });
+  }
+
+  /// Se o carro sair da rota (mais de 80 m por alguns segundos, ou um salto
+  /// grande), pede uma rota nova imediatamente em vez de esperar os 3 km/5 min
+  /// do cache. Limitado a 1 recálculo a cada 20 s para não martelar o OSRM.
+  void _checkRouteDeviation(LatLng from, LatLng to) {
+    final route = _route;
+    if (route == null || route.points.length < 2) return;
+    final now = DateTime.now();
+    final distance = nearestOnRoute(route.points, from).distanceMeters;
+    if (distance <= 80) {
+      _offRouteSince = null;
+      return;
+    }
+    _offRouteSince ??= distance > 250
+        ? now.subtract(const Duration(seconds: 5))
+        : now;
+    if (now.difference(_offRouteSince!) < const Duration(seconds: 4)) return;
+    if (now.difference(_lastForcedRoute) < const Duration(seconds: 20)) return;
+    _lastForcedRoute = now;
+    _offRouteSince = null;
+    _recalculating = true;
+    _usingPreferredRoute = false;
+    _updateRoute(from, to, force: true);
   }
 
   static double _distance(LatLng a, LatLng b) => Geolocator.distanceBetween(
@@ -640,6 +772,158 @@ class _MapScreenState extends ConsumerState<MapScreen>
     if (mounted) _message('Código ${trip.code} copiado!');
   }
 
+  Future<void> _showCodeSheet(TripSnapshot trip) async {
+    final scheme = Theme.of(context).colorScheme;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Convite para o comboio',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Quem receber o código entra na viagem "${trip.name}".',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 14),
+              Center(
+                child: SelectableText(
+                  trip.code,
+                  style: TextStyle(
+                    fontSize: 40,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 8,
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                onPressed: () {
+                  final destination = trip.destinationLabel.trim();
+                  SharePlus.instance.share(
+                    ShareParams(
+                      text:
+                          'Bora pro comboio! Código da viagem: ${trip.code}'
+                          '${destination.isEmpty ? '' : ' (destino: $destination)'}',
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.share),
+                label: const Text('Compartilhar convite'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  _copyCode(trip);
+                },
+                icon: const Icon(Icons.copy_all_outlined),
+                label: const Text('Copiar código'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _leaveTrip() async {
+    await ref.read(trackerProvider).stop();
+    await ref.read(repositoryProvider).clearSession();
+    ref.invalidate(sessionProvider);
+  }
+
+  Widget _buildEndedCard(TripSnapshot trip) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(26),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black26,
+            blurRadius: 20,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.flag_circle, color: scheme.primary, size: 28),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Viagem encerrada',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    Text(
+                      'O organizador encerrou o comboio.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ReplayScreen(tripId: trip.id),
+                    ),
+                  ),
+                  icon: const Icon(Icons.history),
+                  label: const Text('Ver replay'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _leaveTrip,
+                  icon: const Icon(Icons.logout),
+                  label: const Text('Sair'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            mapAttribution,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 9, color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMap(
     TripSnapshot trip,
     bool connected,
@@ -658,9 +942,23 @@ class _MapScreenState extends ConsumerState<MapScreen>
         member.uid == session?.uid ? (me ?? member) : member,
     ];
 
+    _updateMotions(members);
+
     final center =
         _myPosition ?? trip.destination ?? const LatLng(38.72, -9.14);
+    if (_route == null && _myPosition != null) {
+      final preferred = ref.read(preferredRouteProvider);
+      if (preferred != null &&
+          preferred.points.length >= 2 &&
+          nearestOnRoute(preferred.points, _myPosition!).distanceMeters <
+              3000) {
+        _route = preferred;
+        _stepIndexes = _indexSteps(preferred);
+        _usingPreferredRoute = true;
+      }
+    }
     if (_myPosition != null && trip.destination != null) {
+      _checkRouteDeviation(_myPosition!, trip.destination!);
       _updateRoute(_myPosition!, trip.destination!);
     }
     if (!_initialized) {
@@ -803,14 +1101,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 ...destinationMarker,
                 ...trip.stops.map((stop) => _stopMarker(stop, trip, session)),
                 ...members
-                    .where(
-                      (member) =>
-                          member.position != null &&
-                          (!_firstPerson ||
-                              me == null ||
-                              _isAhead(me, member) ||
-                              member.uid == session?.uid),
-                    )
+                    .where((member) => member.position != null)
                     .map((member) => _memberMarker(member, leader, session)),
               ],
             ),
@@ -834,7 +1125,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   session,
                   nav,
                 ),
-                if (nav?.next != null)
+                if (nav?.next != null && !trip.ended)
                   Container(
                     width: MediaQuery.of(context).size.width * 0.66,
                     padding: const EdgeInsets.fromLTRB(18, 8, 16, 10),
@@ -918,7 +1209,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  _recenterControl(),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _speedometer(),
+                      const SizedBox(height: 8),
+                      _recenterControl(),
+                    ],
+                  ),
                   const Spacer(),
                   Column(
                     mainAxisSize: MainAxisSize.min,
@@ -960,7 +1259,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 ],
               ),
               const SizedBox(height: 10),
-              _buildEtaCard(trip, nav, activeStop, members, session),
+              if (trip.ended)
+                _buildEndedCard(trip)
+              else
+                _buildEtaCard(trip, nav, activeStop, members, session),
             ],
           ),
         ),
@@ -984,6 +1286,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
         session != null && trip.destinationArrivals.containsKey(session.uid);
     final subtitle = arrived
         ? 'Você chegou ao destino!'
+        : trip.ended
+        ? 'Viagem encerrada'
+        : _recalculating
+        ? 'Recalculando rota...'
         : nav == null
         ? 'Calculando rota...'
         : '${_fmtDistance(remaining)} • ${_fmtTime(seconds)} • chega ${_arrivalClock(seconds)}';
@@ -1049,9 +1355,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 ),
               ),
               _headerIcon(
-                Icons.copy_all_outlined,
-                'Copiar código',
-                () => _copyCode(trip),
+                Icons.share,
+                'Compartilhar código',
+                () => _showCodeSheet(trip),
               ),
               _headerIcon(
                 Icons.settings_outlined,
@@ -1227,8 +1533,52 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  Widget _recenterControl() {
+  Widget _speedometer() {
     final scheme = Theme.of(context).colorScheme;
+    final speed = _livePosition != null
+        ? _mySpeedKmh
+        : (_lastMe?.speedKmh ?? 0);
+    final rounded = speed.round();
+    final color = rounded >= 110
+        ? const Color(0xFFD32F2F)
+        : rounded >= 80
+        ? const Color(0xFFEF6C00)
+        : scheme.primary;
+    return Container(
+      width: 64,
+      height: 64,
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        shape: BoxShape.circle,
+        border: Border.all(color: color, width: 3),
+        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 10)],
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            '$rounded',
+            style: TextStyle(
+              fontSize: 21,
+              fontWeight: FontWeight.w800,
+              height: 1,
+              color: scheme.onSurface,
+            ),
+          ),
+          Text(
+            'km/h',
+            style: TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.w600,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _recenterControl() {    final scheme = Theme.of(context).colorScheme;
     return Material(
       color: scheme.surface,
       borderRadius: BorderRadius.circular(999),
@@ -1358,7 +1708,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '© OpenStreetMap · CARTO',
+                      mapAttribution,
                       style: TextStyle(
                         fontSize: 9,
                         color: scheme.onSurfaceVariant,
@@ -1424,17 +1774,26 @@ class _MapScreenState extends ConsumerState<MapScreen>
   Marker _memberMarker(Member member, Member? leader, Session? session) {
     final scheme = Theme.of(context).colorScheme;
     final status = member.status();
+    final isMe = member.uid == session?.uid;
+    final motion = _motions[member.uid];
+    final point = motion == null
+        ? member.position!
+        : _positionOf(
+            motion,
+            status == MemberStatus.offline
+                ? motion.startedAt.add(motion.duration)
+                : DateTime.now(),
+          );
     final gap = leader != null && leader.uid != member.uid
         ? '${_fmtGap(_distance(member.position!, leader.position!))} do líder'
         : (leader?.uid == member.uid ? 'Líder' : '—');
-    final isMe = member.uid == session?.uid;
     // A câmera em primeira pessoa gira o mapa por -_smoothedHeading; a seta
     // precisa compensar para continuar apontando no rumo relativo correto.
     final cameraRotation = _firstPerson ? -_smoothedHeading : 0.0;
     final screenHeading = _wrapAngle(member.heading + cameraRotation);
 
     return Marker(
-      point: member.position!,
+      point: point,
       width: 180,
       height: 104,
       rotate: true,
@@ -1468,10 +1827,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         ),
                       ),
                       const SizedBox(width: 6),
-                      const Icon(
-                        Icons.battery_full,
+                      Icon(
+                        batteryIconFor(member.battery),
                         size: 13,
-                        color: Colors.white,
+                        color: member.battery != null && member.battery! <= 20
+                            ? const Color(0xFFFFD54F)
+                            : Colors.white,
                       ),
                       Text(
                         '${member.battery ?? '?'}%',
@@ -1561,148 +1922,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
-  static const _quickMessages = <String>[
-    'Vou parar',
-    'Preciso de combustível',
-    'Pode ir',
-    'Estou parado',
-    'Buraco na pista',
-    'Chegando',
-  ];
-
-  Future<void> _sendQuickMessage(Session? session, String text) async {
-    if (session == null || text.trim().isEmpty) return;
-    try {
-      await ref
-          .read(repositoryProvider)
-          .sendMessage(session.tripId, session.uid, session.name, text);
-    } catch (error) {
-      if (mounted) _message('Não deu para enviar: $error');
-    }
-  }
-
   void _showMessagesSheet(TripSnapshot trip, Session? session) {
-    final controller = TextEditingController();
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (sheetContext) => Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
-        ),
-        child: SafeArea(
-          child: Consumer(
-            builder: (context, ref, _) {
-              final liveTrip = ref.watch(tripProvider).value ?? trip;
-              final messages = liveTrip.messages.reversed.take(12).toList();
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                    child: Row(
-                      children: [
-                        Text(
-                          'Mensagens rápidas',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const Spacer(),
-                        Text(
-                          '${liveTrip.messages.length} enviadas',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: _quickMessages.map((text) {
-                        return ActionChip(
-                          label: Text(text),
-                          onPressed: () => _sendQuickMessage(session, text),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: controller,
-                            textCapitalization: TextCapitalization.sentences,
-                            decoration: const InputDecoration(
-                              hintText: 'Outra mensagem...',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                            onSubmitted: (value) {
-                              _sendQuickMessage(session, value);
-                              controller.clear();
-                            },
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Enviar',
-                          icon: const Icon(Icons.send),
-                          onPressed: () {
-                            _sendQuickMessage(session, controller.text);
-                            controller.clear();
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (messages.isNotEmpty)
-                    Flexible(
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        padding: const EdgeInsets.only(bottom: 16),
-                        itemCount: messages.length,
-                        itemBuilder: (context, index) {
-                          final message = messages[index];
-                          final mine = message.uid == session?.uid;
-                          return ListTile(
-                            dense: true,
-                            leading: CircleAvatar(
-                              radius: 16,
-                              backgroundColor: mine
-                                  ? const Color(0xFF1565C0)
-                                  : Colors.grey,
-                              child: const Icon(
-                                Icons.chat,
-                                size: 16,
-                                color: Colors.white,
-                              ),
-                            ),
-                            title: Text(
-                              '${message.name}${mine ? ' (você)' : ''}',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            subtitle: Text(message.text),
-                            trailing: Text(
-                              _hour(message.createdAt),
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
-        ),
-      ),
-    ).whenComplete(controller.dispose);
+      builder: (_) => _MessagesSheet(trip: trip, session: session),
+    );
   }
 
   String _etaLabel(TripSnapshot trip, Member member, RouteInfo? route) {
@@ -1801,7 +2027,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               ),
                               if (member.battery != null) ...[
                                 const SizedBox(width: 5),
-                                const Icon(Icons.battery_full, size: 14),
+                                Icon(
+                                  batteryIconFor(member.battery),
+                                  size: 14,
+                                  color: member.battery! <= 20
+                                      ? Colors.red
+                                      : null,
+                                ),
                                 Text(
                                   '${member.battery}%',
                                   style: Theme.of(context).textTheme.bodySmall,
@@ -1888,6 +2120,42 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       ],
                     ),
                   ),
+                  if (session?.isOwner ?? false)
+                    IconButton(
+                      tooltip: 'Remover parada',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () async {
+                        final confirmed = await showDialog<bool>(
+                          context: context,
+                          builder: (dialogContext) => AlertDialog(
+                            title: const Text('Remover parada?'),
+                            content: Text(
+                              '"${stop.label}" some para todo o grupo.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialogContext, false),
+                                child: const Text('Cancelar'),
+                              ),
+                              FilledButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialogContext, true),
+                                child: const Text('Remover'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirmed != true) return;
+                        await ref
+                            .read(repositoryProvider)
+                            .removeStop(trip.id, stop.id);
+                        if (context.mounted) Navigator.pop(context);
+                        if (mounted) {
+                          _message('Parada "${stop.label}" removida.');
+                        }
+                      },
+                    ),
                 ],
               ),
               const SizedBox(height: 16),
@@ -1945,17 +2213,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     Expanded(
                       child: SmallButton(
                         label: trip.activeStopId == stop.id
-                            ? 'Parada ativa'
+                            ? 'Remover destaque'
                             : 'Destacar',
                         filled: false,
-                        onPressed: trip.activeStopId == stop.id
-                            ? null
-                            : () async {
-                                await ref
-                                    .read(repositoryProvider)
-                                    .setActiveStop(trip.id, stop.id);
-                                if (context.mounted) Navigator.pop(context);
-                              },
+                        onPressed: () async {
+                          await ref
+                              .read(repositoryProvider)
+                              .setActiveStop(
+                                trip.id,
+                                trip.activeStopId == stop.id ? null : stop.id,
+                              );
+                          if (context.mounted) Navigator.pop(context);
+                        },
                       ),
                     ),
                   ],
@@ -2183,11 +2452,31 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  static String _hour(int millis) {
-    if (millis <= 0) return '';
-    final time = DateTime.fromMillisecondsSinceEpoch(millis);
-    return '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
-  }
+}
+
+String _hour(int millis) {
+  if (millis <= 0) return '';
+  final time = DateTime.fromMillisecondsSinceEpoch(millis);
+  return '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+}
+
+/// Animação de um marcador entre dois snapshots do RTDB.
+class _MarkerMotion {
+  const _MarkerMotion({
+    required this.from,
+    required this.to,
+    required this.startedAt,
+    required this.duration,
+    required this.speedKmh,
+    required this.heading,
+  });
+
+  final LatLng from;
+  final LatLng to;
+  final DateTime startedAt;
+  final Duration duration;
+  final double speedKmh;
+  final double heading;
 }
 
 class SmallButton extends StatelessWidget {
@@ -2216,6 +2505,171 @@ class SmallButton extends StatelessWidget {
               style: style,
               child: Text(label),
             ),
+    );
+  }
+}
+
+const _quickMessages = <String>[
+  'Vou parar',
+  'Preciso de combustível',
+  'Pode ir',
+  'Estou parado',
+  'Buraco na pista',
+  'Chegando',
+];
+
+/// Folha de mensagens rápidas. É um widget próprio para o
+/// [TextEditingController] só ser descartado no `dispose` da árvore: antes ele
+/// era descartado ao fechar a rota, ainda durante a animação de saída, o que
+/// derrubava o app ("A TextEditingController was used after being disposed").
+class _MessagesSheet extends ConsumerStatefulWidget {
+  const _MessagesSheet({required this.trip, required this.session});
+
+  final TripSnapshot trip;
+  final Session? session;
+
+  @override
+  ConsumerState<_MessagesSheet> createState() => _MessagesSheetState();
+}
+
+class _MessagesSheetState extends ConsumerState<_MessagesSheet> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send(String text) async {
+    final session = widget.session;
+    if (session == null || text.trim().isEmpty) return;
+    try {
+      await ref
+          .read(repositoryProvider)
+          .sendMessage(session.tripId, session.uid, session.name, text);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Não deu para enviar: $error')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = widget.session;
+    final liveTrip = ref.watch(tripProvider).value ?? widget.trip;
+    final messages = liveTrip.messages.reversed.take(12).toList();
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Row(
+                children: [
+                  Text(
+                    'Mensagens rápidas',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${liveTrip.messages.length} enviadas',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: _quickMessages.map((text) {
+                  return ActionChip(
+                    label: Text(text),
+                    onPressed: () => _send(text),
+                  );
+                }).toList(),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: const InputDecoration(
+                        hintText: 'Outra mensagem...',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onSubmitted: (value) {
+                        _send(value);
+                        _controller.clear();
+                      },
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Enviar',
+                    icon: const Icon(Icons.send),
+                    onPressed: () {
+                      _send(_controller.text);
+                      _controller.clear();
+                    },
+                  ),
+                ],
+              ),
+            ),
+            if (messages.isNotEmpty)
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.only(bottom: 16),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) {
+                    final message = messages[index];
+                    final mine = message.uid == session?.uid;
+                    return ListTile(
+                      dense: true,
+                      leading: CircleAvatar(
+                        radius: 16,
+                        backgroundColor: mine
+                            ? const Color(0xFF1565C0)
+                            : Colors.grey,
+                        child: const Icon(
+                          Icons.chat,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
+                      title: Text(
+                        '${message.name}${mine ? ' (você)' : ''}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(message.text),
+                      trailing: Text(
+                        _hour(message.createdAt),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
